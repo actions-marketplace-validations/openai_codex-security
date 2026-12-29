@@ -4,8 +4,16 @@ import {
   validateExternalEvidence,
   type ExternalImportTarget,
 } from "./external-import-contract.js";
+import type { ImportedRepositoryReference } from "./external-import-models.js";
 import { asRecord, canonicalJson } from "./record.js";
-import { parseJsonOrJsonl, readScannerText, text } from "./scanner-import.js";
+import {
+  calendarTimestampSeconds,
+  exclusionReason,
+  parseJsonOrJsonl,
+  readScannerText,
+  scannerPrimaryUrl,
+  text,
+} from "./scanner-import.js";
 import { isGitHubCloudHost } from "./git-remote.js";
 import { readWizCsv, wizCsvFinding, wizCsvRepositoryUrl } from "./wiz-csv.js";
 import type {
@@ -92,7 +100,7 @@ function wizFinding(
       [packageName, version, name].filter(Boolean).join(" "),
     description: text(record["description"]),
     severity: severity === "none" ? "unknown" : severity,
-    url: text(record["portalUrl"]),
+    url: scannerPrimaryUrl(record["portalUrl"], "Wiz"),
     advisory_ids: [text(record["vulnerabilityExternalId"]) ?? name],
     packages: [
       {
@@ -130,11 +138,7 @@ type InputRecord = {
   kind?: "sca" | "sca_csv" | RepositoryFindingKind | "cloud_configuration";
 };
 
-type RepositoryMetadata = {
-  id: string | null;
-  name: string | null;
-  url: string;
-};
+type RepositoryMetadata = Required<ImportedRepositoryReference>;
 
 type FindingInput = {
   records: InputRecord[];
@@ -182,7 +186,7 @@ function sourceRepository(
 function updatedAt(value: unknown, field: string): number | null {
   const timestamp = text(value);
   if (!timestamp) return null;
-  const seconds = Date.parse(timestamp) / 1000;
+  const seconds = calendarTimestampSeconds(timestamp);
   if (!Number.isFinite(seconds) || seconds < 0)
     throw new Error(`Wiz ${field} is not a valid timestamp.`);
   return Math.floor(seconds);
@@ -283,7 +287,10 @@ function repositoryFinding(
         title: text(record["name"]) ?? text(rule?.["name"]),
         severity: text(record["severity"])?.toLowerCase(),
         description: text(record["description"]) ?? text(rule?.["description"]),
-        url: text(record["wizUrl"]) ?? text(record["portalUrl"]),
+        url: scannerPrimaryUrl(
+          text(record["wizUrl"]) ?? record["portalUrl"],
+          "Wiz",
+        ),
         locations: path ? [{ path, line: line ?? null }] : [],
         branch: text(branch?.["name"]),
         code_revision: null,
@@ -630,7 +637,7 @@ function normalizeFindings(
           item.kind === "sca_csv"
             ? text(record?.["ID"])
             : (text(record?.["source_finding_id"]) ?? text(record?.["id"])),
-        reason: errorMessage(error),
+        reason: exclusionReason(error),
       });
     }
   }

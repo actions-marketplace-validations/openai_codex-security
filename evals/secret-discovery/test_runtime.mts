@@ -8,7 +8,6 @@ import {
   chmod,
   copyFile,
   mkdir,
-  mkdtemp,
   readFile,
   readdir,
   rename,
@@ -17,13 +16,12 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { syncBuiltinESMExports } from "node:module";
 import { delimiter, dirname, join, win32 } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test, { type TestContext } from "node:test";
-import { Codex } from "../../sdk/typescript/node_modules/@openai/codex-sdk/dist/index.js";
-import { codexSettings, preflightEval } from "./harness.mts";
+import { Codex } from "../../sdk/typescript/scripts/eval-sdk.mjs";
+import { codexSettings, preflightEval, semanticDraft } from "./harness.mts";
 import {
   DEEP_SCAN_WORKER_PERMISSION_PROFILE_ID,
   withEvalState,
@@ -34,7 +32,6 @@ const tomlUrl = new URL(
   "../../sdk/typescript/node_modules/smol-toml/dist/index.js",
   import.meta.url,
 ).href;
-const createHome = (root = tmpdir()) => mkdtemp(join(root, "eval-home-test-"));
 
 async function temp(t: TestContext) {
   const dir = await temporaryDirectory("eval-test-", true);
@@ -49,7 +46,7 @@ test("a temporary home shares login refreshes and keeps ambient configuration pr
   if (process.platform !== "win32") await chmod(auth, 0o640);
   const { mode } = await stat(auth);
   await writeFile(join(ambient, "config.toml"), "private");
-  await withEvalState(createHome, ambient, async ({ home }) => {
+  await withEvalState(ambient, async ({ home }) => {
     assert.equal(dirname(home), ambient);
     assert.deepEqual(await readdir(home), ["auth.json"]);
     assert.equal((await stat(join(home, "auth.json"))).mode, mode);
@@ -67,7 +64,7 @@ test("a temporary home shares login refreshes and keeps ambient configuration pr
 
 test("missing file login creates an empty temporary home", async (t) => {
   const ambient = await temp(t);
-  await withEvalState(createHome, ambient, async ({ home }) => {
+  await withEvalState(ambient, async ({ home }) => {
     assert.deepEqual(await readdir(home), []);
   });
 });
@@ -81,7 +78,7 @@ test(
     const auth = join(store, "saved");
     await writeFile(auth, "saved");
     await symlink(auth, join(ambient, "auth.json"));
-    await withEvalState(createHome, ambient, async ({ home }) => {
+    await withEvalState(ambient, async ({ home }) => {
       assert.equal(dirname(home), store);
       await writeFile(join(home, "auth.json"), "refresh");
     });
@@ -93,7 +90,7 @@ test("a concurrent replacement login survives a refresh of the old file", async 
   const ambient = await temp(t);
   const auth = join(ambient, "auth.json");
   await writeFile(auth, "original");
-  await withEvalState(createHome, ambient, async ({ home }) => {
+  await withEvalState(ambient, async ({ home }) => {
     await rename(auth, join(ambient, "old-auth.json"));
     await writeFile(auth, "replacement");
     await writeFile(join(home, "auth.json"), "refresh");
@@ -262,14 +259,21 @@ if (kind === "preflight") {
     const code = readFileSync(join(cwd, path), "utf8").split("\\n")[startLine - 1];
     return {
       taxonomy: { category:"credential", cwe:["CWE-798"] },
-      locations: [{path, startLine}], codeEvidence: [{path, startLine, code}],
+      ruleId: "fixture", title: "Credential", summary: "", remediation: "",
+      severity: {level:"low", rationale:""}, confidence: {level:"high", rationale:""},
+      rootCause: {summary:""}, validation: {summary:"", limitations:[]},
+      attackPath: {dataflow: {summary:""}, reachability: {summary:""}},
+      locations: [{path, startLine, endLine: null, role: "root_control"}],
+      codeEvidence: [{path, startLine, code, id: "demo", label:"", explanation:""}],
     };
   }
   function report(id, findings) {
-    send({ type:"item.completed", item: {id, type:"agent_message", text: JSON.stringify({ findings }) } });
+    const threatModel = {summary: "", assets: [], trustBoundaries: [], attackerCapabilities: [], securityObjectives: [], assumptions: []};
+    const reviewState = {surfaces: [], explicitExclusions: [], deferred: [], openQuestions: []};
+    send({ type:"item.completed", item: {id, type:"agent_message", text: JSON.stringify({ findings, threatModel, reviewState }) } });
   }
-  report("intermediate", [finding("src/client.py", 3)]);
-  report("final", [finding("src/retired.py", 2), finding("config/.env", 1)]);
+  report("intermediate", [finding("src/client.ts", 3)]);
+  report("final", [finding("src/retired.ts", 2), finding("config/.env", 1)]);
   if (scenario.mode.startsWith("fallback-")) {
     const message = "Configured value for \x60permission_profile\x60 is disallowed by requirements; falling back from \x60" + config.default_permissions + "\x60 to required value \x60:read-only\x60.";
     send(scenario.mode === "fallback-item"
@@ -297,15 +301,10 @@ async function launch(t: TestContext, mode = "complete") {
   const sdk = join(directory, "sdk/typescript");
   const source = new URL("../../sdk/typescript/", import.meta.url);
   await mkdir(join(sdk, "dist"), { recursive: true });
-  for (const name of ["node_modules", "dist/auth.js"]) {
-    await symlink(new URL(name, source), join(sdk, name));
-  }
+  await symlink(new URL("scripts", source), join(sdk, "scripts"));
   await writeFile(
     join(sdk, "dist/runtime.js"),
-    `
-export { createIsolatedHome } from ${JSON.stringify(new URL("dist/runtime.js", source).href)};
-export const resolveCodexCommand = () => ({ command: ${JSON.stringify(executable)} });
-`,
+    `export const resolveCodexCommand = () => ({ command: ${JSON.stringify(executable)} });`,
   );
   for (const name of ["runtime.mts", "harness.mts"]) {
     await symlink(join(import.meta.dirname, name), join(base, name));
@@ -353,7 +352,7 @@ test(
   unixOnly,
   async (t) => {
     const { directory, home, executable, finish } = await launch(t);
-    const { output, stderr } = await finish(1); // two of six declarations found
+    const { output, stderr } = await finish(1); // two of eight exposures found
     assert.deepEqual(
       (await readdir(output)).sort(),
       ["report.json", "result.json"],
@@ -367,7 +366,7 @@ test(
         { id: "dotenv-url", found: true },
       ],
     );
-    assert.equal(report.recall, 2 / 6);
+    assert.equal(report.recall, 2 / 8);
     assert.deepEqual(report.errors, ["missing retained secret findings"]);
     assert.partialDeepStrictEqual(report.usage, {
       input_tokens: 12,
@@ -375,14 +374,17 @@ test(
       output_tokens: 7,
     });
     assert.equal(report.requestedModel, "fixture-model");
-    const result = await readJson(join(output, "result.json"));
+    const { findings } = semanticDraft.parse(
+      await readJson(join(output, "result.json")),
+    );
+    const expectedLocation = (path: string, startLine: number) => [
+      { path, startLine, endLine: null, role: "root_control" },
+    ];
     assert.deepEqual(
-      result.findings.map(
-        (finding: { locations: unknown }) => finding.locations,
-      ),
+      findings.map(({ locations }) => locations),
       [
-        [{ path: "src/retired.py", startLine: 2 }],
-        [{ path: "config/.env", startLine: 1 }],
+        expectedLocation("src/retired.ts", 2),
+        expectedLocation("config/.env", 1),
       ],
     );
 

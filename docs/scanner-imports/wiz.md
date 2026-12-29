@@ -35,6 +35,11 @@ Check the assets, builds and exclusions. For selected IDs, verify that
 others, and that `excluded` is empty. Compare the exact IDs. A package uses
 the bare Wiz finding ID. SAST, repository secrets and IaC use the prefixes in
 the [format table](#finding-formats-and-ids).
+
+A malformed finding link excludes that row. Packages use `portalUrl` in JSON
+and `WizURL` in CSV. Repository findings prefer `wizUrl` over `portalUrl`.
+A missing link is allowed.
+
 [Save locally or publish to Cloud and verify the result](README.md#save-or-publish-and-verify)
 
 ## Finding formats and IDs
@@ -83,8 +88,8 @@ importable rows stop the import. Review any excluded rows.
 
 Raw package findings retain their reported severity and source data. Only
 repository-branch file paths become source locations. Container and workload
-paths stay in the vendor evidence. External network scans fall outside this
-mapping.
+paths stay in the vendor evidence. The reader does not import external network
+scans.
 
 ## SAST, repository secrets, and IaC inputs
 
@@ -152,13 +157,15 @@ Assess the finding separately from Wiz's status or verdict. A secret's
 introduced commit describes when it appeared. Only an explicit scan revision
 identifies the scanned code. A logical IaC resource in the report does not
 establish a deployment. Original timestamps stay in `source_data`. Only an
-explicit update time maps to the whole-second `source_updated_at`. SAST
+explicit update time maps to the whole-second `source_updated_at`. The importer
+checks the `YYYY-MM-DD` date before applying the UTC offset. An impossible date
+excludes the affected finding and leaves other rows available for import. SAST
 creation time, package last-detected time and IaC last-seen time retain their
 original meanings.
 
 ## Convert CSV reports
 
-For SAST and repository-secret CSV, including gzipped CSV, map the actual
+For SAST, repository-secret, or IaC CSV, including gzipped CSV, map the actual
 column headers to normalized JSONL. Preserve each original row in
 `evidence.source_data` and set `evidence.details.kind` and
 `evidence.details.repository.url` after verifying the repository. Use the same

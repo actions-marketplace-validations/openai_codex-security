@@ -30,7 +30,7 @@ resources:
 
 variables:
   # Review and test upgrades against a full scan, a committed diff, and SARIF export.
-  codexSecurityVersion: "0.1.27"
+  codexSecurityVersion: "0.17.0"
   awsServiceConnection: codex-security-bedrock
   awsRegion: us-east-1
   bedrockModelId: REPLACE_WITH_APPROVED_MODEL_ID
@@ -54,9 +54,6 @@ jobs:
       - task: UseNode@1
         inputs:
           version: "24.21.0"
-      - task: UsePythonVersion@0
-        inputs:
-          versionSpec: "3.14.7"
 
       # Check Bubblewrap on this Ubuntu agent before assuming the AWS role.
       # Runner setup: https://github.com/openai/codex-security/blob/main/docs/bedrock.md#check-the-sandbox-on-an-ubuntu-ci-runner
@@ -73,9 +70,18 @@ jobs:
               --registry=https://registry.npmjs.org/ \
               "@openai/codex-security@$CODEX_SECURITY_VERSION"
             printf '##vso[task.prependpath]%s\n' "$CLI_DIRECTORY/node_modules/.bin"
+            if [[ -f "$CLI_DIRECTORY/node_modules/@openai/codex-security/_bundled_plugin/scripts/workbench_db.py" ]]; then
+              echo '##vso[task.setvariable variable=legacyCli]true'
+            fi
         env:
           CLI_DIRECTORY: $(Agent.TempDirectory)/codex-security-cli
           CODEX_SECURITY_VERSION: $(codexSecurityVersion)
+
+      - task: UsePythonVersion@0
+        displayName: Set up Python for older CLI releases
+        condition: and(succeeded(), eq(variables['legacyCli'], 'true'))
+        inputs:
+          versionSpec: "3.14.7"
 
       - checkout: target
         path: s/scan-target
@@ -105,7 +111,9 @@ jobs:
               args+=(--fail-on-severity "$FAIL_ON_SEVERITY")
             fi
             status=0
-            codex-security "${args[@]}" > "$REPORT_DIRECTORY/result.json" || status=$?
+            # Reserve the task log for commands emitted by the pipeline.
+            codex-security "${args[@]}" > "$REPORT_DIRECTORY/result.json" \
+              2> "$REPORT_DIRECTORY/scan.log" || status=$?
             printf '##vso[task.setvariable variable=scanExitCode]%s\n' "$status"
             exit "$status"
         env:
@@ -126,7 +134,8 @@ jobs:
           script: |
             set -euo pipefail
             codex-security export "$SCAN_DIRECTORY" --export-format sarif \
-              --source-root "$TARGET_DIRECTORY" --output "$REPORT_DIRECTORY/results.sarif"
+              --source-root "$TARGET_DIRECTORY" --output "$REPORT_DIRECTORY/results.sarif" \
+              > "$REPORT_DIRECTORY/export.log" 2>&1
             printf '##vso[task.setvariable variable=sarifReady]true\n'
         env:
           TARGET_DIRECTORY: $(targetDirectory)

@@ -3,7 +3,7 @@ import { dirname, resolve } from "node:path";
 import { promisify } from "node:util";
 import { CodexSecurityError, errorMessage } from "./errors.js";
 import {
-  boundSonarWorktree,
+  boundGitWorktree,
   sonarRepositoryForRemote,
   requireMatchingRepository,
 } from "./external-findings-local.js";
@@ -96,7 +96,7 @@ async function checkoutOrigin(
 ): Promise<string | undefined> {
   try {
     if (
-      !(await boundSonarWorktree(
+      !(await boundGitWorktree(
         options.cwd,
         protectedRoots,
         options.environment,
@@ -108,11 +108,7 @@ async function checkoutOrigin(
       options.cwd,
       ["remote", "get-url", "--", "origin"],
       options.signal,
-      undefined,
-      undefined,
-      "utf8",
-      protectedRoots,
-      options.environment,
+      { protectedRoots, sourceEnvironment: options.environment },
     );
     return sonarRepositoryForRemote(origin);
   } catch {

@@ -38,6 +38,7 @@ if (process.env.SYNTHETIC_SKILL_COMMAND === "validate") {
   const events =
     process.env.SYNTHETIC_TURN_EVENTS &&
     JSON.parse(process.env.SYNTHETIC_TURN_EVENTS);
+  const errors = JSON.parse(process.env.SYNTHETIC_AUTH_ERRORS ?? "{}");
   let pending;
   for await (const line of createInterface({ input: process.stdin })) {
     let request = JSON.parse(line);
@@ -78,15 +79,23 @@ if (process.env.SYNTHETIC_SKILL_COMMAND === "validate") {
       request = pending;
       pending = undefined;
     }
-    if (request.method === "initialize") {
+    const message = errors[request.method];
+    if (message) {
+      send({ id: request.id, error: { code: -32000, message } });
+    } else if (request.method === "account/read") {
+      const account = message === null ? null : { type: "apiKey" };
+      send({ id: request.id, result: { requiresOpenaiAuth: true, account } });
+    } else if (request.method === "initialize") {
       send({ id: request.id, result: {} });
     } else if (request.method === "account/login/start") {
       send({ id: request.id, result: { type: "apiKey" } });
     } else if (request.method === "config/read") {
       const result = process.env.SYNTHETIC_CONFIG_RESPONSE
-        ? JSON.parse(process.env.SYNTHETIC_CONFIG_RESPONSE)
+        ? { layers: [], ...JSON.parse(process.env.SYNTHETIC_CONFIG_RESPONSE) }
         : { config: {}, layers: [] };
       send({ id: request.id, result });
+    } else if (request.method === "model/list") {
+      send({ id: request.id, result: { data: [], nextCursor: null } });
     } else if (request.method === "experimentalFeature/list") {
       send({
         id: request.id,
@@ -99,16 +108,25 @@ if (process.env.SYNTHETIC_SKILL_COMMAND === "validate") {
         },
       });
     } else if (request.method === "thread/start") {
+      if (process.env.SYNTHETIC_EXIT_AT_THREAD !== undefined) {
+        process.exit(Number(process.env.SYNTHETIC_EXIT_AT_THREAD));
+      }
       send({
         id: request.id,
         result: {
           thread: { id: "synthetic-thread" },
-          sandbox: {
-            type:
-              request.params.sandbox === "read-only"
-                ? "readOnly"
-                : "workspaceWrite",
-          },
+          activePermissionProfile: process.env.SYNTHETIC_PATCH_PROFILE
+            ? { id: process.env.SYNTHETIC_PATCH_PROFILE }
+            : null,
+          sandbox: process.env.SYNTHETIC_PATCH_POLICY
+            ? JSON.parse(process.env.SYNTHETIC_PATCH_POLICY)
+            : request.params.sandbox === "read-only"
+              ? { type: "readOnly" }
+              : {
+                  type: "workspaceWrite",
+                  excludeSlashTmp: true,
+                  excludeTmpdirEnvVar: true,
+                },
         },
       });
     } else if (request.method === "command/exec") {
@@ -143,7 +161,8 @@ if (process.env.SYNTHETIC_SKILL_COMMAND === "validate") {
                   },
                 ],
               })
-            : "Synthetic patch complete",
+            : (process.env.SYNTHETIC_PATCH_RESULT ??
+              "Synthetic patch complete"),
         "synthetic-thread",
       );
     }
